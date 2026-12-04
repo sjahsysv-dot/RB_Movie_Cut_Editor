@@ -1,0 +1,67 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller
+
+      - name: Download ffmpeg + ffprobe (EXE er vitore bundle hobe)
+        run: |
+          Invoke-WebRequest "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_pkg
+          $ff = Get-ChildItem ffmpeg_pkg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $fp = Get-ChildItem ffmpeg_pkg -Recurse -Filter ffprobe.exe | Select-Object -First 1
+          Copy-Item $ff.FullName .\ffmpeg.exe
+          Copy-Item $fp.FullName .\ffprobe.exe
+          .\ffmpeg.exe -version | Select-Object -First 1
+          .\ffprobe.exe -version | Select-Object -First 1
+
+      - name: Syntax check
+        run: python -m py_compile rb_movie_cut_editor.py
+
+      - name: Selftest (real render pipeline)
+        run: python rb_movie_cut_editor.py --selftest
+
+      - name: Build EXE with PyInstaller
+        run: pyinstaller --noconfirm --clean --onefile --windowed --icon icon.ico --add-binary "ffmpeg.exe;." --add-binary "ffprobe.exe;." --name RB_Movie_Cut_Editor rb_movie_cut_editor.py
+
+      - name: Verify EXE exists
+        run: |
+          $f = "dist\RB_Movie_Cut_Editor.exe"
+          if (-not (Test-Path $f)) { throw "$f was not created" }
+          "{0}  ({1:N1} MB)" -f $f, ((Get-Item $f).Length / 1MB)
+
+      - name: Launch smoke test (best effort)
+        continue-on-error: true
+        run: |
+          $p = Start-Process "dist\RB_Movie_Cut_Editor.exe" -PassThru
+          Start-Sleep -Seconds 5
+          if ($p.HasExited) { throw "EXE exited immediately with code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force
+          "Launch smoke test PASS - EXE window opened and stayed running"
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RB_Movie_Cut_Editor_EXE
+          path: dist/RB_Movie_Cut_Editor.exe
+          if-no-files-found: error
+          retention-days: 30
